@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import {
+  ApiError,
   getRun,
   listRuns,
   submitAssetRequest,
@@ -93,6 +94,8 @@ function App() {
       ])
     } catch (e) {
       setChatError(e instanceof Error ? e.message : String(e))
+      // 해석 실패(502)면 문장을 입력창에 되돌린다. 자동으로 다시 보내지는 않는다.
+      if (e instanceof ApiError && e.status === 502) setDraft((current) => current || message)
     } finally {
       setChatBusy(false)
     }

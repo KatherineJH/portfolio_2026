@@ -1,6 +1,7 @@
 """승인된 처리안의 실행."""
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.db import DBConn
@@ -44,7 +45,9 @@ def execute(
             payload_digest=proposal.payload_digest,
         )
     except ExecutionRejected as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        # 예외를 다시 던지면 get_conn 이 롤백해서 방금 남긴 거부 감사 기록까지 사라진다.
+        # 거부는 업무 데이터를 바꾸기 전에 일어나므로, 응답으로 돌려주고 커밋한다.
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     return {"execution_key": execution_key, "outcome": "registered"}
 

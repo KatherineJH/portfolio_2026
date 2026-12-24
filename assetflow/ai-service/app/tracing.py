@@ -28,6 +28,8 @@ def traced(engine, node_name: str, func: Callable) -> Callable:
         except Exception as exc:
             outcome = "failed"
             error_reason = f"{type(exc).__name__}: {exc}"
+            # 실패했어도 LLM 을 불렀다면 토큰과 비용은 남긴다.
+            result = getattr(exc, "trace_result", {})
             raise
         finally:
             latency_ms = int((time.monotonic() - started) * 1000)

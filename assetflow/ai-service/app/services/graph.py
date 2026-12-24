@@ -18,27 +18,34 @@ ROUTE_STATE = {
 }
 
 
-def _close(conn: Connection, state: RequestState, route: str, reason: str) -> dict:
+def _close(conn: Connection, state: RequestState, route: str, reason: str,
+           policy_refs: list[dict] | None = None) -> dict:
     """처리안 없이 끝나는 경로. 요청 상태만 바꾼다.
 
-    경로가 바뀌면 인용도 다시 고른다. decide 가 propose 로 보고 replacement
+    경로가 바뀌면(policy_refs 를 받지 않으면) 인용도 다시 고른다. decide 가 propose 로 보고 replacement
     규정을 골라 뒀는데 여기서 need_review 로 뒤집히면, 그 인용은 더 이상
     이 판정의 근거가 아니다.
     """
     conn.execute(text(
         "UPDATE request SET state = :state, updated_at = now() WHERE id = :id"
     ), {"state": ROUTE_STATE[route], "id": state["request_id"]})
+    if policy_refs is None:
+        policy_refs = pick_policy_refs(route, state.get("target_item_id"),
+                                       state.get("policies", []))
     return {
         "route": route,
         "reason": reason,
-        "policy_refs": pick_policy_refs(route, state.get("target_item_id"),
-                                        state.get("policies", [])),
+        "policy_refs": policy_refs,
     }
 
 
 def close_case(conn: Connection, route: str, state: RequestState) -> dict:
-    """need_info / need_review / escalate 종단 노드."""
-    return _close(conn, state, route, state["reason"])
+    """need_info / need_review / escalate 종단 노드.
+
+    decide 가 정한 경로 그대로 끝나므로 인용도 decide 가 고른 것을 쓴다. 여기서
+    경로만 보고 다시 고르면 재고 부족의 근거가 점검 규정으로 바뀐다.
+    """
+    return _close(conn, state, route, state["reason"], state["policy_refs"])
 
 
 def write_proposal(conn: Connection, state: RequestState) -> dict:

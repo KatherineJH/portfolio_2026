@@ -11,6 +11,7 @@ from app.db import DBConn, engine
 from app.deps import current_user
 from app.schemas.requests import IntakeRequest
 from app.services.graph import build_graph
+from app.services.nodes import DecideFailed
 
 router = APIRouter(prefix="/requests", tags=["requests"])
 
@@ -40,10 +41,12 @@ def intake(
     supports_idempotency = _supports_persisted_intake_idempotency(conn)
 
     # 이미 처리한 키면 그때의 응답을 그대로 돌려준다. 그래프를 다시 돌리지 않는다.
+    # 본인이 만든 요청만 찾는다. 남의 키를 보내면 아래 유니크 인덱스에 걸려 409 가 된다.
     if supports_idempotency and idempotency_key is not None:
         prior = conn.execute(text(
-            "SELECT intake_response FROM request WHERE intake_key = :key"
-        ), {"key": idempotency_key}).one_or_none()
+            "SELECT intake_response FROM request "
+            "WHERE intake_key = :key AND employee_id = :employee_id"
+        ), {"key": idempotency_key, "employee_id": user["id"]}).one_or_none()
         if prior is not None and prior.intake_response is not None:
             return prior.intake_response
 
@@ -59,19 +62,27 @@ def intake(
                 "INSERT INTO request (employee_id) VALUES (:employee_id) RETURNING id"
             ), {"employee_id": user["id"]}).scalar_one()
     except IntegrityError as exc:
-        # 같은 키가 동시에 도착했다. 조회로는 못 막고 유니크 인덱스가 막는다.
+        # 같은 키가 동시에 도착했거나 다른 사용자가 이미 쓴 키다. 유니크 인덱스가 막는다.
         raise HTTPException(
-            status_code=409, detail="같은 멱등성 키의 요청이 처리 중이다"
+            status_code=409, detail="이미 사용됐거나 처리 중인 멱등성 키다"
         ) from exc
 
     workflow = build_graph(conn, trace_engine=engine)
 
-    result = workflow.invoke({
-        "run_id": str(uuid4()),
-        "employee_id": user["id"],
-        "message": body.message,
-        "request_id": request_id,
-    })
+    try:
+        result = workflow.invoke({
+            "run_id": str(uuid4()),
+            "employee_id": user["id"],
+            "message": body.message,
+            "request_id": request_id,
+        })
+    except DecideFailed as exc:
+        # 예외로 끝내 접수를 통째로 되돌린다. 멱등 키도 풀려 같은 키로 다시 보낼 수 있다.
+        # 503 은 "결과를 모른다"는 뜻으로 쓰고 있어, 접수되지 않은 것이 확실한 502 로 구분한다.
+        raise HTTPException(
+            status_code=502,
+            detail="요청 내용을 해석하지 못해 접수하지 않았다. 다시 보내 주십시오"
+        ) from exc
 
     response = {
         "run_id": result["run_id"],
